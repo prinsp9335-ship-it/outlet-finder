@@ -1,63 +1,76 @@
-// GOOGLE SHEET CONFIGURATION
+
+// =====================================
+// OUTLET ROUTE - MAIN JAVASCRIPT
+// =====================================
 
 const SHEET_ID = "1u7RN-0d34sy01gXlJjc16C-ZTOdsQPj94X9NXSWabqo";
 const SHEET_TAB = "location";
 
+// Apps Script deploy karne ke baad yahan URL paste karna
+const STATUS_API_URL = "PASTE_APPS_SCRIPT_WEB_APP_URL_HERE";
+
 let outlets = [];
-let map;
-let markerLayer;
-let routeLayer;
 let userLocation = null;
+let map;
+let clusterLayer;
+let routeLine = null;
+let fullMap = false;
 
+const $ = id => document.getElementById(id);
 
-// INITIALIZE MAP
+// Date default
+$("routeDate").value = new Date().toLocaleDateString("en-CA");
 
-map = L.map('map').setView([28.4595, 77.0266], 12);
+// =====================================
+// BASIC FUNCTIONS
+// =====================================
 
-L.tileLayer(
-    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap'
-    }
-).addTo(map);
-
-markerLayer = L.layerGroup().addTo(map);
-
-
-// COMMON FUNCTIONS
-
-function setStatus(msg) {
-    document.getElementById('status').textContent = msg;
+function setStatus(message, type = "") {
+    $("status").textContent = message;
+    $("status").className = type;
 }
 
-function safe(v) {
-    return String(v ?? '').replace(/[&<>"']/g, c => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
+function escapeHTML(value) {
+    return String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
     }[c]));
 }
 
-function parseIds() {
-    return [...new Set(
-        document.getElementById('ids').value
-        .split(/[\s,;]+/)
-        .map(x => x.trim())
-        .filter(Boolean)
-    )];
+function currentDate() {
+    return $("routeDate").value;
 }
 
+function apiReady() {
+    return STATUS_API_URL.startsWith("https://") &&
+        !STATUS_API_URL.includes("PASTE_");
+}
 
-// GET CURRENT LOCATION
+function getMapURL(o) {
+    if (o.link && /^https?:\/\//i.test(o.link)) {
+        return o.link;
+    }
 
-function getPosition() {
+    return `https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}`;
+}
+
+function getNavigationURL(o) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${o.lat},${o.lng}&travelmode=driving`;
+}
+
+// =====================================
+// GPS
+// =====================================
+
+function getGPS() {
     return new Promise((resolve, reject) => {
 
         if (!navigator.geolocation) {
-            return reject(new Error('GPS available nahi hai.'));
+            reject(Error("GPS not supported"));
+            return;
         }
 
         navigator.geolocation.getCurrentPosition(
@@ -65,167 +78,76 @@ function getPosition() {
                 lat: p.coords.latitude,
                 lng: p.coords.longitude
             }),
-            e => reject(new Error(
+            e => reject(Error(
                 e.code === 1
-                ? 'Location permission allow karein.'
-                : 'Current location nahi mil paayi.'
+                    ? "Please allow location permission."
+                    : "GPS location not available."
             )),
             {
                 enableHighAccuracy: true,
                 timeout: 15000,
-                maximumAge: 30000
+                maximumAge: 20000
             }
         );
     });
 }
 
+// =====================================
+// MAP INITIALIZATION
+// =====================================
 
-async function locateMe() {
-    try {
-        userLocation = await getPosition();
+map = L.map("map").setView([28.4595, 77.0266], 12);
 
-        document.getElementById('gpsLabel').textContent =
-            'GPS connected';
-
-        map.setView(
-            [userLocation.lat, userLocation.lng],
-            15
-        );
-
-        drawMap();
-
-        setStatus('Current location mil gayi.');
-
-    } catch (e) {
-        setStatus(e.message);
+L.tileLayer(
+    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap"
     }
-}
+).addTo(map);
 
+// Clustering prevents overlapping markers
+clusterLayer = L.markerClusterGroup({
+    showCoverageOnHover: false,
+    spiderfyOnMaxZoom: true,
+    maxClusterRadius: 42,
 
-// FIND OUTLETS
+    iconCreateFunction(cluster) {
 
-async function loadOutlets() {
+        const count = cluster.getChildCount();
 
-    const ids = parseIds();
-    const btn = document.getElementById('findBtn');
+        let size = count < 10
+            ? "cluster-small"
+            : count < 50
+                ? "cluster-medium"
+                : "cluster-large";
 
-    if (!ids.length) {
-        setStatus('Pehle Outlet IDs enter karein.');
-        return;
+        return L.divIcon({
+            html: `<div class="${size}">${count}</div>`,
+            className: ""
+        });
     }
+});
 
-    btn.disabled = true;
-    btn.textContent = 'Searching...';
+map.addLayer(clusterLayer);
 
-    setStatus('Google Sheet se data load ho raha hai...');
-
-    try {
-
-        const [data, loc] = await Promise.all([
-
-            fetch(
-                `https://opensheet.elk.sh/${SHEET_ID}/${encodeURIComponent(SHEET_TAB)}`
-            ).then(r => {
-                if (!r.ok) throw Error('Sheet data load nahi hua');
-                return r.json();
-            }),
-
-            getPosition().catch(() => null)
-
-        ]);
-
-        if (loc) {
-            userLocation = loc;
-
-            document.getElementById('gpsLabel').textContent =
-                'GPS connected';
-        }
-
-        const lookup = new Map(
-            data.map(d => [
-                String(d['Outlet Id'] ?? '').trim(),
-                d
-            ])
-        );
-
-        const missing = ids.filter(id => !lookup.has(id));
-
-        let found = ids
-            .map(id => lookup.get(id))
-            .filter(Boolean)
-            .map(d => ({
-                id: String(d['Outlet Id'] ?? '').trim(),
-                name: String(d['Outlet Name'] ?? 'Unnamed Outlet'),
-                address: String(d['Address'] ?? ''),
-                lat: Number(d.Latitude),
-                lng: Number(d.Longitude),
-                link: String(d.Location ?? ''),
-                done: false,
-                skipped: false
-            }))
-            .filter(o =>
-                Number.isFinite(o.lat) &&
-                Number.isFinite(o.lng) &&
-                Math.abs(o.lat) <= 90 &&
-                Math.abs(o.lng) <= 180
-            );
-
-        if (!found.length) {
-            throw Error(
-                'Valid location wale outlets nahi mile. Latitude/Longitude check karein.'
-            );
-        }
-
-        outlets = found;
-
-        if (userLocation) {
-            outlets = nearestOrder(outlets, userLocation);
-        }
-
-        render();
-        drawMap();
-
-        let msg = `${outlets.length} outlets mil gaye.`;
-
-        if (missing.length) {
-            msg += ` Not found: ${missing.join(', ')}`;
-        }
-
-        if (!userLocation) {
-            msg += ' GPS allow nahi hua.';
-        }
-
-        setStatus(msg);
-
-    } catch (e) {
-
-        setStatus(e.message || 'Error aa gaya.');
-
-    } finally {
-
-        btn.disabled = false;
-        btn.textContent = 'Find Outlets & Show Map';
-
-    }
-}
-
-
-// DISTANCE CALCULATION
+// =====================================
+// ROUTE FUNCTIONS
+// =====================================
 
 function distance(a, b) {
 
     const R = 6371;
-
     const rad = x => x * Math.PI / 180;
 
     const dLat = rad(b.lat - a.lat);
-    const dLng = rad(b.lng - a.lng);
+    const dLon = rad(b.lng - a.lng);
 
     const x =
         Math.sin(dLat / 2) ** 2 +
         Math.cos(rad(a.lat)) *
         Math.cos(rad(b.lat)) *
-        Math.sin(dLng / 2) ** 2;
+        Math.sin(dLon / 2) ** 2;
 
     return 2 * R * Math.atan2(
         Math.sqrt(x),
@@ -233,241 +155,151 @@ function distance(a, b) {
     );
 }
 
-
-// NEAREST OUTLET ORDER
-
 function nearestOrder(items, start) {
 
     let pool = [...items];
-    let ordered = [];
+    let result = [];
     let current = start;
 
     while (pool.length) {
 
-        pool.sort(
-            (a, b) =>
-                distance(current, a) -
-                distance(current, b)
+        pool.sort((a, b) =>
+            distance(current, a) - distance(current, b)
         );
 
-        let next = pool.shift();
+        const chosen = pool.shift();
 
-        next.legKm = distance(current, next);
+        chosen.distanceFromPrevious = distance(current, chosen);
 
-        ordered.push(next);
-
-        current = next;
+        result.push(chosen);
+        current = chosen;
     }
 
-    return ordered;
+    return result;
 }
 
-
-// ROAD ROUTE OPTIMIZATION
-
-async function reorderRoute() {
-
-    if (!outlets.length) return;
-
-    if (!userLocation) {
-        try {
-            userLocation = await getPosition();
-        } catch (e) {
-            setStatus(e.message);
-            return;
-        }
-    }
-
-    setStatus('Road route optimize ho raha hai...');
-
-    if (outlets.length <= 20) {
-
-        try {
-
-            const coords = [
-                userLocation.lng + ',' + userLocation.lat,
-                ...outlets.map(o => o.lng + ',' + o.lat)
-            ].join(';');
-
-            const url =
-                `https://router.project-osrm.org/trip/v1/driving/${coords}` +
-                '?source=first&destination=last&roundtrip=false&overview=full&geometries=geojson&steps=false';
-
-            const res = await fetch(url);
-            const json = await res.json();
-
-            if (json.code === 'Ok' && json.waypoints) {
-
-                const sorted = json.waypoints
-                    .slice(1)
-                    .map((w, i) => ({
-                        outlet: outlets[i],
-                        order: w.waypoint_index
-                    }))
-                    .sort((a, b) => a.order - b.order)
-                    .map(x => x.outlet);
-
-                outlets = sorted;
-
-                outlets.forEach((o, i) => {
-                    o.legKm = i === 0
-                        ? distance(userLocation, o)
-                        : distance(outlets[i - 1], o);
-                });
-
-                render();
-
-                drawMap(json.trips?.[0]?.geometry);
-
-                setStatus(
-                    'Road route order ready. Actual traffic may change travel time.'
-                );
-
-                return;
-            }
-
-        } catch (e) {
-            // Fallback below
-        }
-    }
-
-    outlets = nearestOrder(outlets, userLocation);
-
-    render();
-    drawMap();
-
-    setStatus(
-        'Road optimizer unavailable. Nearest-location order shown as fallback.'
+function nextPendingIndex() {
+    return outlets.findIndex(o =>
+        !["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
     );
 }
 
+// =====================================
+// NUMBERED MAP MARKERS
+// =====================================
 
-// MAP MARKER DESIGN
+function createPin(o, index) {
 
-function nextIndex() {
-    return outlets.findIndex(
-        o => !o.done && !o.skipped
-    );
-}
+    const next = index === nextPendingIndex();
 
-function makePin(o, index) {
+    let state = "";
 
-    const state = o.done
-        ? 'done'
-        : (index === nextIndex() ? 'active' : '');
+    if (o.deliveryStatus === "DELIVERED") {
+        state = "delivered";
+    } else if (o.deliveryStatus === "SKIPPED") {
+        state = "skipped";
+    } else if (next) {
+        state = "next";
+    }
 
     return L.divIcon({
-        className: '',
-        html: `
-            <div class="pin ${state}">
-                <span class="pin-num">${index + 1}</span>
-                <span class="pin-name">${safe(o.name)}</span>
-            </div>
-        `,
-        iconSize: [180, 32],
-        iconAnchor: [13, 16]
+        className: "",
+        html: `<div class="pin-dot ${state}">${index + 1}</div>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
     });
 }
 
+// =====================================
+// RENDER MAP
+// =====================================
 
-// SHOW ALL OUTLETS ON MAP
+function renderMap() {
 
-function drawMap(roadGeometry) {
+    clusterLayer.clearLayers();
 
-    markerLayer.clearLayers();
-
-    if (routeLayer) {
-        map.removeLayer(routeLayer);
-        routeLayer = null;
+    if (routeLine) {
+        map.removeLayer(routeLine);
+        routeLine = null;
     }
+
+    let bounds = [];
 
     if (userLocation) {
 
-        L.marker(
+        L.circleMarker(
             [userLocation.lat, userLocation.lng],
             {
-                icon: L.divIcon({
-                    className: '',
-                    html: '<div class="you-pin"></div>',
-                    iconSize: [18, 18],
-                    iconAnchor: [9, 9]
-                })
+                radius: 8,
+                color: "white",
+                weight: 3,
+                fillColor: "#1769e0",
+                fillOpacity: 1
             }
         )
-        .addTo(markerLayer)
-        .bindPopup('Your Current Location');
-    }
+        .addTo(clusterLayer)
+        .bindPopup("Your Current Location");
 
-    const coords = [];
-
-    outlets.forEach((o, i) => {
-
-        const marker = L.marker(
-            [o.lat, o.lng],
-            {
-                icon: makePin(o, i)
-            }
-        ).addTo(markerLayer);
-
-        marker.bindPopup(`
-            <b>${i + 1}. ${safe(o.name)}</b>
-            <br>Outlet ID: ${safe(o.id)}
-            <br>${safe(o.address)}
-            <br>
-            <button onclick="navigateTo('${safe(o.id)}')">
-                Navigate
-            </button>
-        `);
-
-        coords.push([o.lat, o.lng]);
-
-    });
-
-    if (roadGeometry?.coordinates) {
-
-        routeLayer = L.geoJSON(roadGeometry, {
-            style: {
-                color: '#1769e0',
-                weight: 5,
-                opacity: .8
-            }
-        }).addTo(map);
-
-    } else {
-
-        const line = [];
-
-        if (userLocation) {
-            line.push([
-                userLocation.lat,
-                userLocation.lng
-            ]);
-        }
-
-        line.push(...coords);
-
-        if (line.length > 1) {
-
-            routeLayer = L.polyline(line, {
-                color: '#1769e0',
-                weight: 4,
-                dashArray: '8 7',
-                opacity: .8
-            }).addTo(map);
-
-        }
-    }
-
-    const bounds = [];
-
-    if (userLocation) {
         bounds.push([
             userLocation.lat,
             userLocation.lng
         ]);
     }
 
-    bounds.push(...coords);
+    outlets.forEach((o, index) => {
+
+        const marker = L.marker(
+            [o.lat, o.lng],
+            { icon: createPin(o, index) }
+        );
+
+        const status = o.deliveryStatus || "PENDING";
+
+        marker.bindPopup(`
+            <div class="popup-title">
+                ${index + 1}. ${escapeHTML(o.name)}
+            </div>
+
+            <div class="popup-meta">
+                Outlet ID: ${escapeHTML(o.id)}<br>
+                ${escapeHTML(o.address || "Address unavailable")}<br>
+                <b>Status: ${status}</b><br><br>
+
+                <a href="${getNavigationURL(o)}"
+                   target="_blank"
+                   rel="noopener">
+                   Navigate to Outlet
+                </a>
+            </div>
+        `);
+
+        clusterLayer.addLayer(marker);
+
+        bounds.push([o.lat, o.lng]);
+    });
+
+    let coordinates = [];
+
+    if (userLocation) {
+        coordinates.push([
+            userLocation.lat,
+            userLocation.lng
+        ]);
+    }
+
+    outlets.forEach(o => {
+        coordinates.push([o.lat, o.lng]);
+    });
+
+    if (coordinates.length > 1) {
+
+        routeLine = L.polyline(coordinates, {
+            color: "#1769e0",
+            weight: 3,
+            opacity: 0.55,
+            dashArray: "6 7"
+        }).addTo(map);
+    }
 
     if (bounds.length) {
         map.fitBounds(bounds, {
@@ -476,245 +308,667 @@ function drawMap(roadGeometry) {
         });
     }
 
-    setTimeout(() => map.invalidateSize(), 100);
+    setTimeout(() => map.invalidateSize(), 150);
 }
 
+// =====================================
+// COUNTERS
+// =====================================
 
-// DELIVERY LIST
+function updateCounters() {
 
-function render() {
+    $("total").textContent = outlets.length;
 
-    const list = document.getElementById('stopList');
+    $("delivered").textContent =
+        outlets.filter(o => o.deliveryStatus === "DELIVERED").length;
 
-    list.innerHTML = '';
+    $("skipped").textContent =
+        outlets.filter(o => o.deliveryStatus === "SKIPPED").length;
 
-    outlets.forEach((o, i) => {
+    $("pending").textContent =
+        outlets.filter(o =>
+            !o.deliveryStatus ||
+            o.deliveryStatus === "PENDING"
+        ).length;
+}
 
-        const div = document.createElement('div');
+// =====================================
+// OUTLET LIST
+// =====================================
 
-        div.className =
-            'stop' +
-            (o.done ? ' done' : '') +
-            (o.skipped ? ' skipped' : '');
+function createOutletHTML(o, index, actions = true) {
 
-        div.innerHTML = `
-            <div class="stop-no">
-                ${o.done ? '✓' : i + 1}
+    const status = o.deliveryStatus || "PENDING";
+
+    const css =
+        status === "DELIVERED" ? "delivered" :
+        status === "SKIPPED" ? "skipped" : "";
+
+    return `
+    <div class="item ${css}">
+
+        <div class="number">${index + 1}</div>
+
+        <div class="item-content">
+
+            <div class="item-name">
+                ${escapeHTML(o.name)}
             </div>
 
-            <div class="stop-main">
-
-                <div class="stop-name">
-                    ${safe(o.name)}
-                </div>
-
-                <div class="stop-meta">
-                    ID: ${safe(o.id)}
-                    <br>
-                    ${safe(o.address || 'Address not available')}
-                    <br>
-                    ${Number(o.legKm || 0).toFixed(1)} km approx.
-                </div>
-
-                <span class="tag">
-                    ${
-                        o.done ? 'DELIVERED' :
-                        o.skipped ? 'SKIPPED' :
-                        i === nextIndex() ? 'NEXT STOP' :
-                        'PENDING'
-                    }
-                </span>
-
+            <div class="item-meta">
+                Outlet ID: ${escapeHTML(o.id)}<br>
+                ${escapeHTML(o.address || "Address unavailable")}
             </div>
 
-            <div class="stop-actions">
+            <span class="pill">${status}</span>
 
-                <button class="secondary"
-                    onclick="navigateTo('${safe(o.id)}')">
-                    Go
+            <div class="item-meta">
+                <a href="${getMapURL(o)}"
+                   target="_blank"
+                   rel="noopener">
+                   📍 Open Location
+                </a>
+            </div>
+
+        </div>
+
+        ${actions ? `
+        <div class="item-actions">
+
+            <button class="light"
+                onclick="navigateTo('${escapeHTML(o.id)}')">
+                Go
+            </button>
+
+            ${status === "DELIVERED" ? `
+                <button class="light"
+                    onclick="changeStatus('${escapeHTML(o.id)}','PENDING')">
+                    Undo
                 </button>
-
-                <button class="${o.done ? 'warning' : 'success'}"
-                    onclick="toggleDone('${safe(o.id)}')">
-                    ${o.done ? 'Undo' : 'Delivered'}
+            ` : `
+                <button class="success"
+                    onclick="changeStatus('${escapeHTML(o.id)}','DELIVERED')">
+                    Delivered
                 </button>
+            `}
 
+            ${status === "SKIPPED" ? `
+                <button class="light"
+                    onclick="changeStatus('${escapeHTML(o.id)}','PENDING')">
+                    Unskip
+                </button>
+            ` : `
                 <button class="danger"
-                    onclick="skipStop('${safe(o.id)}')">
+                    onclick="changeStatus('${escapeHTML(o.id)}','SKIPPED')">
                     Skip
                 </button>
+            `}
 
-            </div>
-        `;
+        </div>
+        ` : ""}
 
-        list.appendChild(div);
+    </div>
+    `;
+}
 
+function renderLists() {
+
+    $("outletList").innerHTML = outlets.length
+        ? outlets.map((o, i) =>
+            createOutletHTML(o, i)
+          ).join("")
+        : '<div class="empty">No outlets loaded.</div>';
+
+    const pending = outlets.filter(o =>
+        !["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
+    );
+
+    $("routeList").innerHTML = pending.length
+        ? pending.map(o =>
+            createOutletHTML(o, outlets.indexOf(o))
+          ).join("")
+        : '<div class="empty">No pending outlets.</div>';
+
+    const history = outlets.filter(o =>
+        ["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
+    );
+
+    $("historyList").innerHTML = history.length
+        ? history.map(o =>
+            createOutletHTML(o, outlets.indexOf(o), false)
+          ).join("")
+        : '<div class="empty">No delivery history.</div>';
+
+    const i = nextPendingIndex();
+
+    $("nextInfo").textContent =
+        i < 0
+            ? "All outlets completed."
+            : `Next Stop: ${outlets[i].name} | ID: ${outlets[i].id}`;
+
+    updateCounters();
+}
+
+function refreshUI() {
+    renderLists();
+    renderMap();
+}
+
+// =====================================
+// SHARED STATUS - JSONP
+// =====================================
+
+function callStatusAPI(params) {
+
+    return new Promise((resolve, reject) => {
+
+        if (!apiReady()) {
+            reject(Error("Apps Script URL not configured."));
+            return;
+        }
+
+        const callbackName =
+            "outletCallback_" + Date.now() + "_" +
+            Math.floor(Math.random() * 100000);
+
+        const script = document.createElement("script");
+
+        const query = new URLSearchParams({
+            ...params,
+            callback: callbackName
+        });
+
+        let finished = false;
+
+        const cleanup = () => {
+            finished = true;
+            delete window[callbackName];
+            script.remove();
+            clearTimeout(timer);
+        };
+
+        const timer = setTimeout(() => {
+            if (!finished) {
+                cleanup();
+                reject(Error("Status server timed out."));
+            }
+        }, 15000);
+
+        window[callbackName] = data => {
+            if (finished) return;
+            cleanup();
+
+            if (data.success === false) {
+                reject(Error(data.message || "Server error"));
+            } else {
+                resolve(data);
+            }
+        };
+
+        script.onerror = () => {
+            if (!finished) {
+                cleanup();
+                reject(Error("Could not connect to status server."));
+            }
+        };
+
+        script.src = STATUS_API_URL + "?" + query.toString();
+        document.body.appendChild(script);
     });
-
-    const done = outlets.filter(o => o.done).length;
-
-    const pending = outlets.filter(
-        o => !o.done && !o.skipped
-    ).length;
-
-    document.getElementById('totalCount').textContent =
-        outlets.length;
-
-    document.getElementById('doneCount').textContent =
-        done;
-
-    document.getElementById('pendingCount').textContent =
-        pending;
-
-    const ni = nextIndex();
-
-    document.getElementById('nextInfo').textContent =
-        ni < 0
-        ? (outlets.length ? 'All outlets processed.' : 'No route loaded.')
-        : `Next: ${outlets[ni].name} (ID ${outlets[ni].id})`;
 }
 
+async function loadSharedStatuses() {
 
-// MARK DELIVERED
+    if (!apiReady()) return;
 
-function toggleDone(id) {
+    try {
 
-    const o = outlets.find(x => x.id === id);
+        const data = await callStatusAPI({
+            action: "list",
+            date: currentDate()
+        });
 
-    if (!o) return;
+        const records = new Map(
+            (data.records || []).map(r => [
+                String(r.outletId),
+                r
+            ])
+        );
 
-    o.done = !o.done;
+        outlets.forEach(o => {
+            const r = records.get(String(o.id));
 
-    if (o.done) {
-        o.skipped = false;
+            o.deliveryStatus = r
+                ? r.status
+                : "PENDING";
+
+            o.updatedBy = r?.updatedBy || "";
+        });
+
+    } catch (e) {
+
+        setStatus(
+            "Shared status refresh failed. Check Apps Script setup.",
+            "warn"
+        );
+    }
+}
+
+async function saveSharedStatus(o, status) {
+
+    if (!apiReady()) {
+        setStatus(
+            "Status is only saved on this phone. Configure Apps Script to share it.",
+            "warn"
+        );
+        return;
     }
 
-    render();
-    drawMap();
+    try {
+
+        const result = await callStatusAPI({
+            action: "update",
+            date: currentDate(),
+            outletId: o.id,
+            outletName: o.name,
+            status: status,
+            updatedBy: localStorage.getItem("deliveryBoyName") ||
+                       "Delivery Boy"
+        });
+
+        if (result.success) {
+            setStatus(
+                `${o.name} (${o.id}) marked ${status} and synced.`
+            );
+        }
+
+    } catch (e) {
+
+        setStatus(
+            "Status changed on this phone but server sync failed: " + e.message,
+            "warn"
+        );
+    }
 }
 
+// =====================================
+// DELIVERED / SKIPPED
+// =====================================
 
-// SKIP OUTLET
+async function changeStatus(id, status) {
 
-function skipStop(id) {
+    const outlet = outlets.find(
+        o => String(o.id) === String(id)
+    );
 
-    const o = outlets.find(x => x.id === id);
+    if (!outlet) return;
 
-    if (!o) return;
+    outlet.deliveryStatus = status;
 
-    o.skipped = !o.skipped;
+    refreshUI();
 
-    if (o.skipped) {
-        o.done = false;
+    await saveSharedStatus(outlet, status);
+}
+
+// =====================================
+// FIND OUTLETS
+// =====================================
+
+async function findOutlets() {
+
+    const ids = [
+        ...new Set(
+            $("ids").value
+                .split(/[\s,;]+/)
+                .map(x => x.trim())
+                .filter(Boolean)
+        )
+    ];
+
+    if (!ids.length) {
+        setStatus("Please enter Outlet IDs.", "error");
+        return;
     }
 
-    render();
-    drawMap();
+    $("findBtn").disabled = true;
+    $("findBtn").textContent = "Searching...";
+
+    setStatus("Loading outlets and GPS...");
+
+    try {
+
+        const results = await Promise.all([
+
+            fetch(
+                `https://opensheet.elk.sh/${SHEET_ID}/${encodeURIComponent("location")}`
+            ).then(r => {
+                if (!r.ok) throw Error("Google Sheet could not load.");
+                return r.json();
+            }),
+
+            getGPS().catch(() => null)
+
+        ]);
+
+        const data = results[0];
+        userLocation = results[1];
+
+        $("gpsLabel").textContent =
+            userLocation ? "GPS Connected" : "GPS Unavailable";
+
+        const lookup = new Map(
+            data.map(d => [
+                String(d["Outlet Id"] ?? "").trim(),
+                d
+            ])
+        );
+
+        const missing = ids.filter(id => !lookup.has(id));
+
+        outlets = ids
+            .map(id => lookup.get(id))
+            .filter(Boolean)
+            .map(d => ({
+                id: String(d["Outlet Id"] ?? "").trim(),
+                name: String(d["Outlet Name"] ?? "Unnamed Outlet"),
+                address: String(d["Address"] ?? ""),
+                lat: Number(d.Latitude),
+                lng: Number(d.Longitude),
+                link: String(d.Location ?? ""),
+                deliveryStatus: "PENDING"
+            }))
+            .filter(o =>
+                o.id &&
+                Number.isFinite(o.lat) &&
+                Number.isFinite(o.lng) &&
+                Math.abs(o.lat) <= 90 &&
+                Math.abs(o.lng) <= 180
+            );
+
+        if (!outlets.length) {
+            throw Error(
+                "No valid outlets found. Check Outlet ID, Latitude and Longitude."
+            );
+        }
+
+        if (userLocation) {
+            outlets = nearestOrder(outlets, userLocation);
+        }
+
+        await loadSharedStatuses();
+
+        refreshUI();
+
+        setStatus(
+            `${outlets.length} outlets loaded.` +
+            (missing.length
+                ? ` Not found: ${missing.join(", ")}.`
+                : "") +
+            (!apiReady()
+                ? " Shared status setup pending."
+                : "")
+        );
+
+        showTab("mapPanel");
+
+    } catch (e) {
+
+        setStatus(e.message || "Something went wrong.", "error");
+
+    } finally {
+
+        $("findBtn").disabled = false;
+        $("findBtn").textContent = "Find Outlets";
+    }
 }
 
+// =====================================
+// ROUTE OPTIMIZATION
+// =====================================
 
-// GOOGLE MAPS NAVIGATION
+// Nearest-neighbour sequence based on straight-line distance.
+// It is not a guaranteed shortest road route.
+
+async function optimizeRoute() {
+
+    if (!outlets.length) return;
+
+    if (!userLocation) {
+        try {
+            userLocation = await getGPS();
+        } catch (e) {
+            setStatus(e.message, "warn");
+            return;
+        }
+    }
+
+    const completed = outlets.filter(o =>
+        ["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
+    );
+
+    const pending = outlets.filter(o =>
+        !["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
+    );
+
+    const ordered = nearestOrder(pending, userLocation);
+
+    outlets = [...completed, ...ordered];
+
+    refreshUI();
+
+    setStatus(
+        "Pending outlets arranged by nearest distance. Check actual road conditions."
+    );
+}
+
+// =====================================
+// NAVIGATION
+// =====================================
 
 function navigateTo(id) {
 
-    const o = outlets.find(x => x.id === id);
+    const o = outlets.find(
+        x => String(x.id) === String(id)
+    );
 
     if (!o) return;
 
     window.open(
-        `https://www.google.com/maps/dir/?api=1&destination=${o.lat},${o.lng}&travelmode=driving`,
-        '_blank'
+        getNavigationURL(o),
+        "_blank"
     );
 }
 
+function navigateNext() {
 
-// NEXT OUTLET
+    const index = nextPendingIndex();
 
-function openNext() {
-
-    const i = nextIndex();
-
-    if (i < 0) {
-        setStatus('Koi pending outlet nahi hai.');
+    if (index < 0) {
+        setStatus("All outlets completed.");
         return;
     }
 
-    navigateTo(outlets[i].id);
+    navigateTo(outlets[index].id);
 }
 
+// =====================================
+// COPY COMPLETE ROUTE
+// =====================================
 
-// FULL ROUTE
+async function copyRoute() {
 
-function openFullRoute() {
+    if (!outlets.length) {
+        setStatus("Load outlets first.");
+        return;
+    }
 
-    const pending = outlets.filter(
-        o => !o.done && !o.skipped
+    let text = `DELIVERY ROUTE - ${currentDate()}\n\n`;
+
+    outlets.forEach((o, i) => {
+
+        text +=
+            `${i + 1}. ${o.name}\n` +
+            `Outlet ID: ${o.id}\n` +
+            `Status: ${o.deliveryStatus || "PENDING"}\n` +
+            `Address: ${o.address || "N/A"}\n` +
+            `Location: ${getMapURL(o)}\n` +
+            `Navigate: ${getNavigationURL(o)}\n` +
+            `--------------------------\n`;
+    });
+
+    try {
+        await navigator.clipboard.writeText(text);
+        setStatus("Complete route copied. Paste into WhatsApp.");
+    } catch (e) {
+        setStatus(
+            "Copy failed. Open the app using HTTPS and allow clipboard permission.",
+            "warn"
+        );
+    }
+}
+
+// =====================================
+// OPEN GOOGLE MAPS ROUTE
+// =====================================
+
+function openGoogleRoute() {
+
+    const pending = outlets.filter(o =>
+        !["DELIVERED", "SKIPPED"].includes(o.deliveryStatus)
     );
 
     if (!pending.length) {
-        setStatus('Koi pending outlet nahi hai.');
+        setStatus("No pending outlets.");
         return;
     }
+
+    if (pending.length > 9) {
+        setStatus(
+            "Long route: Google Maps waypoint limits may apply. Use Navigate Next Stop or Copy Route for all individual links.",
+            "warn"
+        );
+        return;
+    }
+
+    const destination = pending[pending.length - 1];
 
     const origin = userLocation
-        ? `${userLocation.lat},${userLocation.lng}`
-        : '';
+        ? `&origin=${userLocation.lat},${userLocation.lng}`
+        : "";
 
-    const dest = pending[pending.length - 1];
-
-    const waypoints = pending
-        .slice(0, -1)
+    const waypoints = pending.slice(0, -1)
         .map(o => `${o.lat},${o.lng}`)
-        .join('|');
+        .join("|");
 
-    let url =
-        `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=driving`;
+    const wp = waypoints
+        ? `&waypoints=${encodeURIComponent(waypoints)}`
+        : "";
 
-    if (origin) {
-        url += `&origin=${origin}`;
-    }
-
-    if (waypoints) {
-        url += `&waypoints=${encodeURIComponent(waypoints)}`;
-    }
-
-    window.open(url, '_blank');
+    window.open(
+        `https://www.google.com/maps/dir/?api=1&destination=${destination.lat},${destination.lng}${origin}${wp}&travelmode=driving`,
+        "_blank"
+    );
 }
 
+// =====================================
+// FULL SCREEN MAP
+// =====================================
 
-// COPY ROUTE
+function toggleFullMap() {
 
-function copyRoute() {
+    const panel = $("mapPanel");
 
-    if (!outlets.length) {
-        setStatus('Pehle outlets load karein.');
-        return;
+    fullMap = !fullMap;
+
+    panel.classList.toggle("map-fullscreen", fullMap);
+
+    $("fullMapBtn").textContent =
+        fullMap ? "✕ Close Map" : "⛶ Full Map";
+
+    setTimeout(() => map.invalidateSize(), 200);
+}
+
+// =====================================
+// BOTTOM NAVIGATION
+// =====================================
+
+function showTab(id) {
+
+    [
+        "mapPanel",
+        "outletsPanel",
+        "routePanel",
+        "historyPanel"
+    ].forEach(panel => {
+        $(panel).classList.toggle("hidden", panel !== id);
+    });
+
+    document.querySelectorAll(".nav-item").forEach(btn => {
+        btn.classList.toggle(
+            "active",
+            btn.dataset.tab === id
+        );
+    });
+
+    if (id === "mapPanel") {
+        setTimeout(() => map.invalidateSize(), 150);
     }
-
-    const text =
-        'DELIVERY ROUTE\n' +
-        outlets.map((o, i) =>
-            `${i + 1}. ${o.name} | ID: ${o.id} | ${o.address}`
-        ).join('\n');
-
-    copyText(text);
 }
 
-function copyAllDetails() {
-    copyRoute();
-}
+// =====================================
+// BUTTON EVENTS
+// =====================================
 
-function copyText(text) {
+$("findBtn").addEventListener("click", findOutlets);
 
-    if (navigator.clipboard?.writeText) {
-
-        navigator.clipboard.writeText(text)
-            .then(() => setStatus('Route details copied.'))
-            .catch(() => setStatus('Copy nahi ho paya.'));
-
-    } else {
-
-        setStatus('Copy ke liye HTTPS website use karein.');
-
+$("ids").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        findOutlets();
     }
-}
+});
+
+$("locationBtn").addEventListener("click", async () => {
+
+    try {
+        userLocation = await getGPS();
+
+        $("gpsLabel").textContent = "GPS Connected";
+
+        if (outlets.length) {
+            refreshUI();
+        }
+
+        map.setView(
+            [userLocation.lat, userLocation.lng],
+            15
+        );
+
+        setStatus("Your location updated.");
+
+    } catch (e) {
+        setStatus(e.message, "warn");
+    }
+});
+
+$("optimizeBtn").addEventListener("click", optimizeRoute);
+$("nextBtn").addEventListener("click", navigateNext);
+$("copyRouteBtn").addEventListener("click", copyRoute);
+$("openRouteBtn").addEventListener("click", openGoogleRoute);
+$("fullMapBtn").addEventListener("click", toggleFullMap);
+
+document.querySelectorAll(".nav-item").forEach(btn => {
+    btn.addEventListener("click", () => showTab(btn.dataset.tab));
+});
+
+$("routeDate").addEventListener("change", async () => {
+
+    if (outlets.length) {
+        await loadSharedStatuses();
+        refreshUI();
+    }
+});
+
+window.addEventListener("resize", () => {
+    setTimeout(() => map.invalidateSize(), 100);
+});
