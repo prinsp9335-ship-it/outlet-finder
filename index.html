@@ -1,108 +1,124 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#101b2d">
 <title>Outlet Route - Delivery Assistant</title>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
 <link rel="stylesheet" href="style.css">
 </head>
 
 <body>
 
-<header>
-    <div class="header-row">
-        <div>
-            <h1>📍 Outlet Route</h1>
-            <small>Delivery Assistant</small>
-        </div>
-        <small id="gpsLabel">GPS not connected</small>
-    </div>
+<header class="topbar">
+  <div>
+    <div class="brand">📍 Outlet Route</div>
+    <div class="subtitle">Delivery Assistant</div>
+  </div>
+  <div id="gpsLabel">GPS Not Connected</div>
 </header>
 
-<div class="wrap">
+<main class="app">
 
-    <section class="panel">
-        <label for="ids">Enter Outlet IDs</label>
+<section class="card">
+  <label>Enter Outlet IDs</label>
+  <textarea id="ids" placeholder="Example: 102, 105, 208"></textarea>
 
-        <textarea id="ids" placeholder="Example: 102, 105, 208"></textarea>
+  <div class="two-buttons">
+    <button id="findBtn" class="primary">Find Outlets</button>
+    <button id="locationBtn" class="light">My Location</button>
+  </div>
 
-        <button class="primary" id="findBtn" onclick="loadOutlets()">
-            Find Outlets & Show Map
-        </button>
+  <div id="status">Enter Outlet IDs to start delivery.</div>
 
-        <div class="actions">
-            <button class="secondary" onclick="locateMe()">📍 My Location</button>
-            <button class="secondary" onclick="copyRoute()">🔗 Copy Route</button>
-        </div>
+  <div class="date-row">
+    <label>Delivery Date</label>
+    <input type="date" id="routeDate">
+  </div>
+</section>
 
-        <div class="status" id="status">
-            Ready. Enter Outlet IDs.
-        </div>
-    </section>
+<section class="card stats">
+  <div><b id="total">0</b><small>Total</small></div>
+  <div><b id="pending">0</b><small>Pending</small></div>
+  <div><b id="delivered">0</b><small>Delivered</small></div>
+  <div><b id="skipped">0</b><small>Skipped</small></div>
+</section>
 
-    <div class="layout">
+<section class="card panel" id="mapPanel">
 
-        <div>
-            <section class="panel">
-                <div class="stats">
-                    <div class="stat">
-                        <b id="totalCount">0</b>
-                        <span>Total Outlets</span>
-                    </div>
-
-                    <div class="stat">
-                        <b id="pendingCount">0</b>
-                        <span>Pending</span>
-                    </div>
-
-                    <div class="stat">
-                        <b id="doneCount">0</b>
-                        <span>Delivered</span>
-                    </div>
-                </div>
-            </section>
-
-            <section class="panel">
-                <label>Route Map – Outlet Name & Number</label>
-                <div id="map"></div>
-            </section>
-
-            <section class="panel">
-                <label>Route Controls</label>
-
-                <div class="actions">
-                    <button class="success" onclick="openNext()">▶ Navigate Next</button>
-                    <button class="warning" onclick="reorderRoute()">↻ Optimize Route</button>
-                </div>
-
-                <div class="actions">
-                    <button class="secondary" onclick="openFullRoute()">Open Full Route</button>
-                    <button class="secondary" onclick="copyAllDetails()">Copy Outlet List</button>
-                </div>
-            </section>
-        </div>
-
-        <div>
-            <section class="panel">
-                <label>Delivery Sequence</label>
-
-                <div id="nextInfo" class="status">
-                    Next outlet will appear here.
-                </div>
-
-                <div id="stopList" class="stop-list">
-                    <div class="empty">No outlets loaded.</div>
-                </div>
-            </section>
-        </div>
-
+  <div class="heading">
+    <div>
+      <h3>Delivery Map</h3>
+      <small>Tap a pin to see outlet details</small>
     </div>
-</div>
+    <button id="fullMapBtn" class="light small-btn">⛶ Full Map</button>
+  </div>
+
+  <div id="map"></div>
+
+  <div class="legend">
+    <span>🔵 Pending</span>
+    <span>🟢 Delivered</span>
+    <span>🟠 Next Stop</span>
+  </div>
+
+</section>
+
+<section class="card panel hidden" id="outletsPanel">
+  <h3>All Outlets</h3>
+  <div id="outletList"></div>
+</section>
+
+<section class="card panel hidden" id="routePanel">
+  <h3>Delivery Route</h3>
+
+  <div class="two-buttons">
+    <button id="optimizeBtn" class="light">Optimize Route</button>
+    <button id="nextBtn" class="success">Navigate Next Stop</button>
+  </div>
+
+  <div id="nextInfo" class="next-info"></div>
+
+  <div id="routeList"></div>
+
+  <button id="copyRouteBtn" class="primary full-btn">
+    Copy Route + All Location Links
+  </button>
+
+  <button id="openRouteBtn" class="light full-btn">
+    Open Route in Google Maps
+  </button>
+</section>
+
+<section class="card panel hidden" id="historyPanel">
+  <h3>Delivery History</h3>
+  <div id="historyList"></div>
+</section>
+
+</main>
+
+<nav class="bottom-nav">
+  <button class="nav-item active" data-tab="mapPanel">
+    <span>🗺️</span><small>Map</small>
+  </button>
+  <button class="nav-item" data-tab="outletsPanel">
+    <span>🏪</span><small>Outlets</small>
+  </button>
+  <button class="nav-item" data-tab="routePanel">
+    <span>🧭</span><small>Route</small>
+  </button>
+  <button class="nav-item" data-tab="historyPanel">
+    <span>📋</span><small>History</small>
+  </button>
+</nav>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="script.js"></script>
 
 </body>
