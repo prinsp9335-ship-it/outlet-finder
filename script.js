@@ -759,3 +759,212 @@ function copyText(text) {
 
     }
 }
+
+
+
+
+
+
+
+
+
+
+/* =====================================
+   AUTOMATIC OUTLET NAME COLLISION FIX
+   Paste at the bottom of script.js
+===================================== */
+
+(function () {
+
+    const LABEL_GAP = 8;
+    const MAX_ATTEMPTS = 100;
+
+const DIRECTIONS = [
+    [0, -8],    // Top
+    [0, 8],     // Bottom
+    [-8, 0],    // Left
+    [0, 0],     // Right
+    [-8, -8],   // Top Left
+    [8, -8],    // Top Right
+    [-8, 8],    // Bottom Left
+    [8, 8]      // Bottom Right
+];
+
+    function rectanglesOverlap(a, b) {
+        return !(
+            a.right + LABEL_GAP <= b.left ||
+            a.left >= b.right + LABEL_GAP ||
+            a.bottom + LABEL_GAP <= b.top ||
+            a.top >= b.bottom + LABEL_GAP
+        );
+    }
+
+    function placeOutletNames() {
+
+        if (!map || !markerLayer) return;
+
+        const markerElements = [];
+
+        markerLayer.eachLayer(marker => {
+
+            const element = marker.getElement();
+            if (!element) return;
+
+            const label = element.querySelector('.pin-name');
+            if (!label) return;
+
+            markerElements.push({
+                marker,
+                element,
+                label,
+                point: map.latLngToContainerPoint(marker.getLatLng())
+            });
+        });
+
+        // Nearby markers first
+        markerElements.sort((a, b) =>
+            a.point.y - b.point.y || a.point.x - b.point.x
+        );
+
+        const placed = [];
+
+        markerElements.forEach(item => {
+
+            const label = item.label;
+
+            label.style.position = 'absolute';
+            label.style.left = '13px';
+            label.style.top = '50%';
+            label.style.transform = 'translateY(-50%)';
+            label.style.whiteSpace = 'nowrap';
+            label.style.zIndex = '1000';
+
+            const width = label.offsetWidth || 100;
+            const height = label.offsetHeight || 25;
+
+            let selected = null;
+            let bestScore = Infinity;
+
+            for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+
+                let direction = DIRECTIONS[
+                    attempt % DIRECTIONS.length
+                ];
+
+                let round = Math.floor(
+                    attempt / DIRECTIONS.length
+                );
+
+                let dx = direction[0] * (1 + round * 0.65);
+                let dy = direction[1] * (1 + round * 0.65);
+
+                const rect = {
+                    left: item.point.x + dx - width / 2,
+                    right: item.point.x + dx + width / 2,
+                    top: item.point.y + dy - height / 2,
+                    bottom: item.point.y + dy + height / 2
+                };
+
+                let collisions = 0;
+
+                placed.forEach(existing => {
+                    if (rectanglesOverlap(rect, existing)) {
+                        collisions++;
+                    }
+                });
+
+                let score = collisions * 100000 +
+                    Math.abs(dx) + Math.abs(dy);
+
+                if (score < bestScore) {
+                    bestScore = score;
+                    selected = { dx, dy, rect };
+                }
+
+                if (collisions === 0) break;
+            }
+
+            if (!selected) return;
+
+            label.style.left = '50%';
+            label.style.top = '50%';
+            label.style.transform =
+                `translate(calc(-50% + ${selected.dx}px), calc(-50% + ${selected.dy}px))`;
+
+            placed.push(selected.rect);
+        });
+    }
+
+    // Existing map redraw ke baad labels adjust karo
+    const originalDrawMap = drawMap;
+
+    drawMap = function () {
+        originalDrawMap.apply(this, arguments);
+
+        requestAnimationFrame(() => {
+            requestAnimationFrame(placeOutletNames);
+        });
+    };
+
+    map.on('zoomend moveend', placeOutletNames);
+
+    map.whenReady(() => {
+        setTimeout(placeOutletNames, 500);
+    });
+
+    window.addEventListener('resize', () => {
+        setTimeout(placeOutletNames, 150);
+    });
+
+})();
+// COPY OUTLET DETAILS IN WHATSAPP FORMAT
+
+function copyRoute() {
+
+    if (!outlets.length) {
+        setStatus('Pehle outlets load karein.');
+        return;
+    }
+
+    const pending = outlets.filter(
+        o => !o.done && !o.skipped
+    );
+
+    if (!pending.length) {
+        setStatus('Koi pending outlet nahi hai.');
+        return;
+    }
+
+    let message = `📋 *ALL OUTLET DETAILS* 📋\n\n`;
+
+    let totalDistance = 0;
+    let previous = userLocation;
+
+    pending.forEach((o, i) => {
+
+        let km = previous
+            ? distance(previous, o)
+            : Number(o.legKm || 0);
+
+        totalDistance += km;
+
+        const mapUrl =
+            `https://www.google.com/maps?q=${o.lat},${o.lng}`;
+
+        message +=
+            `${i + 1}. *${o.name}*\n` +
+            `📍 ${o.address || ''}\n` +
+            `📏 Distance: ${km.toFixed(2)} KM approx.\n` +
+            `🔗 ${mapUrl}\n` +
+            `------------------\n\n`;
+
+        previous = o;
+    });
+
+    message +=
+        `📊 *TOTAL SUMMARY*\n` +
+        `Total Outlets: ${pending.length}\n` +
+        `Total Distance: ${totalDistance.toFixed(2)} KM approx.\n`;
+
+    copyText(message);
+}
