@@ -1,263 +1,90 @@
 
+/* ==========================================
+   OUTLET ROUTE – PERFORMANCE OPTIMIZED
+   FIXED START: 28.432970, 77.079961
+========================================== */
+
 const SHEET_ID = "1u7RN-0d34sy01gXlJjc16C-ZTOdsQPj94X9NXSWabqo";
 const SHEET_TAB = "location";
 
+const START_LOCATION = {
+    lat: 28.432970,
+    lng: 77.079961
+};
+
+const CACHE_KEY = "outlet_route_cache_v3";
+const CACHE_TIME = 6 * 60 * 60 * 1000;
+
 let outlets = [];
+let outletLookup = new Map();
+let allOutletData = [];
+
 let map;
 let markerLayer;
-let routeLayer;
-let userLocation = null;
+let routeLayer = null;
+
+let currentLocation = null;
+let sheetPromise = null;
+let searchTimer = null;
+let searchToken = 0;
+let routeToken = 0;
+let lastSearch = "";
 
 
-// INITIALIZE MAP
+// ==========================================
+// MAP INITIALIZATION
+// ==========================================
 
-map = L.map('map').setView([28.4595, 77.0266], 12);
+map = L.map("map", {
+    preferCanvas: true,
+    zoomControl: true
+}).setView(
+    [START_LOCATION.lat, START_LOCATION.lng],
+    12
+);
 
 L.tileLayer(
-    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     {
         maxZoom: 19,
-        attribution: '&copy; OpenStreetMap'
+        attribution: "&copy; OpenStreetMap",
+        updateWhenIdle: true,
+        keepBuffer: 3
     }
 ).addTo(map);
 
 markerLayer = L.layerGroup().addTo(map);
 
 
-// SECTION SWITCHING
-
-function showSection(sectionId, button) {
-
-    document.querySelectorAll('.content-section').forEach(section => {
-        section.classList.remove('active');
-    });
-
-    document.getElementById(sectionId).classList.add('active');
-
-    document.querySelectorAll('.section-tab').forEach(tab => {
-        tab.classList.remove('active');
-    });
-
-    button.classList.add('active');
-
-    if (sectionId === 'mapSection') {
-        setTimeout(() => map.invalidateSize(), 150);
-    }
-}
-
-
-// FULL SCREEN MAP
-
-function toggleFullMap() {
-
-    const section = document.getElementById('mapSection');
-    const button = section.querySelector('.fullscreen-btn');
-
-    const isFull = section.classList.toggle('map-fullscreen');
-
-    document.body.classList.toggle('map-is-fullscreen', isFull);
-
-    button.textContent = isFull
-        ? '✕ Close Full Screen'
-        : '⛶ Full Screen';
-
-    setTimeout(() => {
-        map.invalidateSize();
-    }, 200);
-}
-
-
+// ==========================================
 // COMMON FUNCTIONS
+// ==========================================
 
-function setStatus(msg) {
-    document.getElementById('status').textContent = msg;
+function setStatus(message) {
+    document.getElementById("status").textContent = message;
 }
 
-function safe(v) {
-    return String(v ?? '').replace(/[&<>"']/g, c => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;'
+function safe(value) {
+    return String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
     }[c]));
 }
 
 function parseIds() {
     return [...new Set(
-        document.getElementById('ids').value
-        .split(/[\s,;]+/)
-        .map(x => x.trim())
-        .filter(Boolean)
+        document.getElementById("ids").value
+            .split(/[\s,;]+/)
+            .map(x => x.trim())
+            .filter(Boolean)
     )];
 }
 
-
-// GET CURRENT LOCATION
-
-function getPosition() {
-    return new Promise((resolve, reject) => {
-
-        if (!navigator.geolocation) {
-            return reject(new Error('GPS available nahi hai.'));
-        }
-
-        navigator.geolocation.getCurrentPosition(
-            p => resolve({
-                lat: p.coords.latitude,
-                lng: p.coords.longitude
-            }),
-            e => reject(new Error(
-                e.code === 1
-                ? 'Location permission allow karein.'
-                : 'Current location nahi mil paayi.'
-            )),
-            {
-                enableHighAccuracy: true,
-                timeout: 15000,
-                maximumAge: 30000
-            }
-        );
-    });
-}
-
-
-async function locateMe() {
-    try {
-        userLocation = await getPosition();
-
-        document.getElementById('gpsLabel').textContent =
-            'GPS connected';
-
-        map.setView(
-            [userLocation.lat, userLocation.lng],
-            15
-        );
-
-        drawMap();
-
-        setStatus('Current location mil gayi.');
-
-    } catch (e) {
-        setStatus(e.message);
-    }
-}
-
-
-// FIND OUTLETS
-
-async function loadOutlets() {
-
-    const ids = parseIds();
-    const btn = document.getElementById('findBtn');
-
-    if (!ids.length) {
-        setStatus('Pehle Outlet IDs enter karein.');
-        return;
-    }
-
-    btn.disabled = true;
-    btn.textContent = 'Searching...';
-
-    setStatus('Google Sheet se data load ho raha hai...');
-
-    try {
-
-        const [data, loc] = await Promise.all([
-
-            fetch(
-                `https://opensheet.elk.sh/${SHEET_ID}/${encodeURIComponent(SHEET_TAB)}`
-            ).then(r => {
-                if (!r.ok) throw Error('Sheet data load nahi hua');
-                return r.json();
-            }),
-
-            getPosition().catch(() => null)
-
-        ]);
-
-        if (loc) {
-            userLocation = loc;
-
-            document.getElementById('gpsLabel').textContent =
-                'GPS connected';
-        }
-
-        const lookup = new Map(
-            data.map(d => [
-                String(d['Outlet Id'] ?? '').trim(),
-                d
-            ])
-        );
-
-        const missing = ids.filter(id => !lookup.has(id));
-
-        let found = ids
-            .map(id => lookup.get(id))
-            .filter(Boolean)
-            .map(d => ({
-                id: String(d['Outlet Id'] ?? '').trim(),
-                name: String(d['Outlet Name'] ?? 'Unnamed Outlet'),
-                address: String(d['Address'] ?? ''),
-                lat: Number(d.Latitude),
-                lng: Number(d.Longitude),
-                link: String(d.Location ?? ''),
-                done: false,
-                skipped: false
-            }))
-            .filter(o =>
-                Number.isFinite(o.lat) &&
-                Number.isFinite(o.lng) &&
-                Math.abs(o.lat) <= 90 &&
-                Math.abs(o.lng) <= 180
-            );
-
-        if (!found.length) {
-            throw Error(
-                'Valid location wale outlets nahi mile. Latitude/Longitude check karein.'
-            );
-        }
-
-        outlets = found;
-
-        if (userLocation) {
-            outlets = nearestOrder(outlets, userLocation);
-        }
-
-        render();
-        drawMap();
-
-        let msg = `${outlets.length} outlets mil gaye.`;
-
-        if (missing.length) {
-            msg += ` Not found: ${missing.join(', ')}`;
-        }
-
-        if (!userLocation) {
-            msg += ' GPS allow nahi hua.';
-        }
-
-        setStatus(msg);
-
-    } catch (e) {
-
-        setStatus(e.message || 'Error aa gaya.');
-
-    } finally {
-
-        btn.disabled = false;
-        btn.textContent = 'Find Outlets & Show Map';
-
-    }
-}
-
-
-// DISTANCE CALCULATION
-
 function distance(a, b) {
-
     const R = 6371;
-
     const rad = x => x * Math.PI / 180;
 
     const dLat = rad(b.lat - a.lat);
@@ -276,25 +103,416 @@ function distance(a, b) {
 }
 
 
+// ==========================================
+// GOOGLE SHEET CACHE
+// ==========================================
+
+function buildLookup(data) {
+    allOutletData = data || [];
+    outletLookup = new Map();
+
+    allOutletData.forEach(row => {
+        const id = String(row["Outlet Id"] ?? "").trim();
+
+        if (id) {
+            outletLookup.set(id, row);
+        }
+    });
+}
+
+function loadCache() {
+    try {
+        const cached = JSON.parse(
+            localStorage.getItem(CACHE_KEY) || "null"
+        );
+
+        if (!cached || !Array.isArray(cached.data)) {
+            return false;
+        }
+
+        buildLookup(cached.data);
+
+        return (
+            Date.now() - cached.savedAt < CACHE_TIME
+        );
+
+    } catch (e) {
+        return false;
+    }
+}
+
+async function fetchSheet() {
+    const url =
+        `https://opensheet.elk.sh/${SHEET_ID}/${encodeURIComponent(SHEET_TAB)}`;
+
+    const response = await fetch(url);
+
+    if (!response.ok) {
+        throw new Error("Google Sheet data load nahi hua.");
+    }
+
+    const data = await response.json();
+
+    if (!Array.isArray(data)) {
+        throw new Error("Google Sheet data format galat hai.");
+    }
+
+    buildLookup(data);
+
+    try {
+        localStorage.setItem(
+            CACHE_KEY,
+            JSON.stringify({
+                savedAt: Date.now(),
+                data
+            })
+        );
+    } catch (e) {
+        console.warn("Browser cache save nahi hua.");
+    }
+
+    return data;
+}
+
+function refreshSheetInBackground() {
+    if (sheetPromise) return sheetPromise;
+
+    sheetPromise = fetchSheet()
+        .catch(error => {
+            console.warn("Background refresh:", error);
+        })
+        .finally(() => {
+            sheetPromise = null;
+        });
+
+    return sheetPromise;
+}
+
+async function ensureSheet() {
+
+    if (allOutletData.length) {
+        return allOutletData;
+    }
+
+    const fresh = loadCache();
+
+    if (allOutletData.length) {
+
+        if (!fresh) {
+            refreshSheetInBackground();
+        }
+
+        return allOutletData;
+    }
+
+    return fetchSheet();
+}
+
+
+// ==========================================
+// SECTION SWITCHING
+// ==========================================
+
+function showSection(sectionId, button) {
+
+    document.querySelectorAll(".content-section")
+        .forEach(section => {
+            section.classList.remove("active");
+        });
+
+    document.getElementById(sectionId)
+        .classList.add("active");
+
+    document.querySelectorAll(".section-tab")
+        .forEach(tab => {
+            tab.classList.remove("active");
+        });
+
+    button.classList.add("active");
+
+    if (sectionId === "mapSection") {
+        requestAnimationFrame(() => {
+            map.invalidateSize(false);
+            placeOutletNames();
+        });
+    }
+}
+
+
+// ==========================================
+// FULL SCREEN MAP
+// ==========================================
+
+function toggleFullMap() {
+
+    const section = document.getElementById("mapSection");
+
+    const button = section.querySelector(".fullscreen-btn");
+
+    const isFull = section.classList.toggle("map-fullscreen");
+
+    document.body.classList.toggle(
+        "map-is-fullscreen",
+        isFull
+    );
+
+    button.textContent = isFull
+        ? "✕ Close Full Screen"
+        : "⛶ Full Screen";
+
+    requestAnimationFrame(() => {
+        map.invalidateSize(false);
+        placeOutletNames();
+    });
+}
+
+
+// ==========================================
+// OPTIONAL GPS
+// ==========================================
+
+function getPosition() {
+
+    return new Promise((resolve, reject) => {
+
+        if (!navigator.geolocation) {
+            reject(new Error("GPS available nahi hai."));
+            return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+
+            position => resolve({
+                lat: position.coords.latitude,
+                lng: position.coords.longitude
+            }),
+
+            error => reject(new Error(
+                error.code === 1
+                    ? "Location permission allow karein."
+                    : "Current location nahi mil paayi."
+            )),
+
+            {
+                enableHighAccuracy: false,
+                timeout: 7000,
+                maximumAge: 60000
+            }
+        );
+    });
+}
+
+async function locateMe() {
+
+    setStatus("GPS location search ho rahi hai...");
+
+    try {
+
+        currentLocation = await getPosition();
+
+        document.getElementById("gpsLabel").textContent =
+            "GPS connected";
+
+        drawMap();
+
+        map.setView(
+            [currentLocation.lat, currentLocation.lng],
+            15
+        );
+
+        setStatus(
+            "GPS connected. Delivery starting point fixed rahega."
+        );
+
+    } catch (e) {
+        setStatus(e.message);
+    }
+}
+
+
+// ==========================================
+// OUTLET DATA CONVERSION
+// ==========================================
+
+function makeOutlet(row, id) {
+
+    const lat = Number(row.Latitude);
+    const lng = Number(row.Longitude);
+
+    if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lng) > 180
+    ) {
+        return null;
+    }
+
+    return {
+        id,
+        name: String(row["Outlet Name"] || "Unnamed Outlet"),
+        address: String(row.Address || ""),
+        lat,
+        lng,
+        link: String(row.Location || ""),
+        done: false,
+        skipped: false,
+        legKm: 0
+    };
+}
+
+
+// ==========================================
+// FAST OUTLET SEARCH
+// ==========================================
+
+async function loadOutlets() {
+
+    const ids = parseIds();
+
+    const btn = document.getElementById("findBtn");
+
+    if (!ids.length) {
+        setStatus("Pehle Outlet IDs enter karein.");
+        return;
+    }
+
+    const myToken = ++searchToken;
+
+    const signature = ids.join(",");
+
+    lastSearch = signature;
+
+    btn.disabled = true;
+    btn.textContent = "Searching...";
+
+    setStatus("Outlet search ho raha hai...");
+
+    try {
+
+        await ensureSheet();
+
+        // Ignore outdated search requests.
+        if (myToken !== searchToken) return;
+
+        if (signature !== parseIds().join(",")) return;
+
+        const found = [];
+        const missing = [];
+
+        for (const id of ids) {
+
+            const row = outletLookup.get(id);
+
+            if (!row) {
+                missing.push(id);
+                continue;
+            }
+
+            const outlet = makeOutlet(row, id);
+
+            if (outlet) {
+                found.push(outlet);
+            } else {
+                missing.push(id);
+            }
+        }
+
+        if (!found.length) {
+            throw new Error(
+                "Valid outlets nahi mile. Sheet mein Latitude aur Longitude check karein."
+            );
+        }
+
+        // ALWAYS fixed starting point.
+        outlets = nearestOrder(found, START_LOCATION);
+
+        render();
+        drawMap();
+
+        let message =
+            `${outlets.length} outlets mil gaye.`;
+
+        message +=
+            " Fixed starting point: 28.432970, 77.079961.";
+
+        if (missing.length) {
+            message += ` Not found/invalid: ${missing.join(", ")}`;
+        }
+
+        setStatus(message);
+
+    } catch (error) {
+
+        if (myToken === searchToken) {
+            setStatus(error.message || "Search error.");
+        }
+
+    } finally {
+
+        if (myToken === searchToken) {
+            btn.disabled = false;
+            btn.textContent = "Find Outlets & Show Map";
+        }
+    }
+}
+
+
+// ==========================================
+// AUTO SEARCH ON TYPING
+// ==========================================
+
+document.getElementById("ids")
+    .addEventListener("input", () => {
+
+        clearTimeout(searchTimer);
+
+        const ids = parseIds();
+
+        if (!ids.length) return;
+
+        searchTimer = setTimeout(() => {
+
+            const signature = parseIds().join(",");
+
+            if (signature && signature !== lastSearch) {
+                loadOutlets();
+            }
+
+        }, 450);
+    });
+
+
+// ==========================================
 // NEAREST OUTLET ORDER
+// ==========================================
 
-function nearestOrder(items, start) {
+function nearestOrder(items, start = START_LOCATION) {
 
-    let pool = [...items];
-    let ordered = [];
+    const pool = [...items];
+
+    const ordered = [];
+
     let current = start;
 
     while (pool.length) {
 
-        pool.sort(
-            (a, b) =>
-                distance(current, a) -
-                distance(current, b)
-        );
+        let bestIndex = 0;
+        let bestDistance = Infinity;
 
-        let next = pool.shift();
+        for (let i = 0; i < pool.length; i++) {
 
-        next.legKm = distance(current, next);
+            const d = distance(current, pool[i]);
+
+            if (d < bestDistance) {
+                bestDistance = d;
+                bestIndex = i;
+            }
+        }
+
+        const next = pool.splice(bestIndex, 1)[0];
+
+        next.legKm = bestDistance;
 
         ordered.push(next);
 
@@ -305,87 +523,109 @@ function nearestOrder(items, start) {
 }
 
 
+// ==========================================
 // ROAD ROUTE OPTIMIZATION
+// ==========================================
 
 async function reorderRoute() {
 
-    if (!outlets.length) return;
-
-    if (!userLocation) {
-        try {
-            userLocation = await getPosition();
-        } catch (e) {
-            setStatus(e.message);
-            return;
-        }
+    if (!outlets.length) {
+        setStatus("Pehle outlets load karein.");
+        return;
     }
 
-    setStatus('Road route optimize ho raha hai...');
-
-    if (outlets.length <= 20) {
-
-        try {
-
-            const coords = [
-                userLocation.lng + ',' + userLocation.lat,
-                ...outlets.map(o => o.lng + ',' + o.lat)
-            ].join(';');
-
-            const url =
-                `https://router.project-osrm.org/trip/v1/driving/${coords}` +
-                '?source=first&destination=last&roundtrip=false&overview=full&geometries=geojson&steps=false';
-
-            const res = await fetch(url);
-            const json = await res.json();
-
-            if (json.code === 'Ok' && json.waypoints) {
-
-                const sorted = json.waypoints
-                    .slice(1)
-                    .map((w, i) => ({
-                        outlet: outlets[i],
-                        order: w.waypoint_index
-                    }))
-                    .sort((a, b) => a.order - b.order)
-                    .map(x => x.outlet);
-
-                outlets = sorted;
-
-                outlets.forEach((o, i) => {
-                    o.legKm = i === 0
-                        ? distance(userLocation, o)
-                        : distance(outlets[i - 1], o);
-                });
-
-                render();
-                drawMap();
-
-                setStatus(
-                    'Road route order ready. Actual traffic may change travel time.'
-                );
-
-                return;
-            }
-
-        } catch (e) {
-            // Fallback below
-        }
+    if (outlets.length > 20) {
+        setStatus(
+            "Road optimization maximum 20 outlets ke liye available hai. Nearest-distance order use karein."
+        );
+        return;
     }
 
-    outlets = nearestOrder(outlets, userLocation);
-
-    render();
-    drawMap();
+    const token = ++routeToken;
 
     setStatus(
-        'Road optimizer unavailable. Nearest-location order shown as fallback.'
+        "Fixed starting point se road route optimize ho raha hai..."
     );
+
+    try {
+
+        const coords = [
+            `${START_LOCATION.lng},${START_LOCATION.lat}`,
+            ...outlets.map(o => `${o.lng},${o.lat}`)
+        ].join(";");
+
+        const url =
+            `https://router.project-osrm.org/trip/v1/driving/${coords}` +
+            "?source=first&destination=last&roundtrip=false&overview=full&geometries=geojson&steps=false";
+
+        const response = await fetch(url);
+
+        if (!response.ok) {
+            throw new Error("Route server error.");
+        }
+
+        const json = await response.json();
+
+        if (token !== routeToken) return;
+
+        if (
+            json.code !== "Ok" ||
+            !json.waypoints ||
+            !json.trips?.[0]
+        ) {
+            throw new Error("Road route unavailable.");
+        }
+
+        const sorted = json.waypoints
+            .slice(1)
+            .map((w, i) => ({
+                outlet: outlets[i],
+                order: w.waypoint_index
+            }))
+            .sort((a, b) => a.order - b.order)
+            .map(x => x.outlet);
+
+        outlets = sorted;
+
+        let previous = START_LOCATION;
+
+        outlets.forEach(o => {
+
+            o.legKm = distance(previous, o);
+
+            previous = o;
+        });
+
+        render();
+
+        drawMap(json.trips[0].geometry);
+
+        setStatus(
+            "Road route ready. Starting point fixed hai. Traffic ke hisaab se actual time badal sakta hai."
+        );
+
+    } catch (error) {
+
+        if (token !== routeToken) return;
+
+        outlets = nearestOrder(outlets, START_LOCATION);
+
+        render();
+        drawMap();
+
+        setStatus(
+            "Road optimizer unavailable. Nearest-distance route dikhaya gaya hai."
+        );
+    }
 }
 
 
-// MAP MARKER DESIGN
+// ==========================================
+// MAP MARKERS
+// ==========================================
 
 function nextIndex() {
+
     return outlets.findIndex(
         o => !o.done && !o.skipped
     );
@@ -394,26 +634,31 @@ function nextIndex() {
 function makePin(o, index) {
 
     const state = o.done
-        ? 'done'
-        : (index === nextIndex() ? 'active' : '');
+        ? "done"
+        : (index === nextIndex() ? "active" : "");
 
     return L.divIcon({
-        className: '',
+
+        className: "",
+
         html: `
             <div class="pin ${state}">
                 <span class="pin-num">${index + 1}</span>
                 <span class="pin-name">${safe(o.name)}</span>
             </div>
         `,
+
         iconSize: [180, 32],
         iconAnchor: [13, 16]
     });
 }
 
 
-// SHOW ALL OUTLETS ON MAP
+// ==========================================
+// DRAW MAP
+// ==========================================
 
-function drawMap(roadGeometry) {
+function drawMap(roadGeometry = null) {
 
     markerLayer.clearLayers();
 
@@ -422,13 +667,34 @@ function drawMap(roadGeometry) {
         routeLayer = null;
     }
 
-    if (userLocation) {
+    // FIXED STARTING POINT MARKER
+
+    L.marker(
+        [START_LOCATION.lat, START_LOCATION.lng],
+        {
+            icon: L.divIcon({
+                className: "",
+                html: `
+                    <div class="you-pin"
+                    style="background:#16a36a"></div>
+                `,
+                iconSize: [18, 18],
+                iconAnchor: [9, 9]
+            })
+        }
+    )
+    .addTo(markerLayer)
+    .bindPopup("Fixed Delivery Starting Point");
+
+    // OPTIONAL CURRENT GPS MARKER
+
+    if (currentLocation) {
 
         L.marker(
-            [userLocation.lat, userLocation.lng],
+            [currentLocation.lat, currentLocation.lng],
             {
                 icon: L.divIcon({
-                    className: '',
+                    className: "",
                     html: '<div class="you-pin"></div>',
                     iconSize: [18, 18],
                     iconAnchor: [9, 9]
@@ -436,7 +702,7 @@ function drawMap(roadGeometry) {
             }
         )
         .addTo(markerLayer)
-        .bindPopup('Your Current Location');
+        .bindPopup("Your Current Location");
     }
 
     const coords = [];
@@ -461,86 +727,221 @@ function drawMap(roadGeometry) {
         `);
 
         coords.push([o.lat, o.lng]);
-
     });
+
+    // ROAD GEOMETRY
 
     if (roadGeometry?.coordinates) {
 
         routeLayer = L.geoJSON(roadGeometry, {
             style: {
-                color: '#1769e0',
+                color: "#1769e0",
                 weight: 5,
-                opacity: .8
+                opacity: 0.8
             }
         }).addTo(map);
 
     } else {
 
-        const line = [];
-
-        if (userLocation) {
-            line.push([
-                userLocation.lat,
-                userLocation.lng
-            ]);
-        }
-
-        line.push(...coords);
+        const line = [
+            [START_LOCATION.lat, START_LOCATION.lng],
+            ...coords
+        ];
 
         if (line.length > 1) {
 
             routeLayer = L.polyline(line, {
-                color: '#1769e0',
+                color: "#1769e0",
                 weight: 4,
-                dashArray: '8 7',
-                opacity: .8
+                dashArray: "8 7",
+                opacity: 0.8
             }).addTo(map);
-
         }
     }
 
-    const bounds = [];
+    // MAP ZOOM
 
-    if (userLocation) {
-        bounds.push([
-            userLocation.lat,
-            userLocation.lng
-        ]);
-    }
+    const bounds = [
+        [START_LOCATION.lat, START_LOCATION.lng],
+        ...coords
+    ];
 
-    bounds.push(...coords);
+    if (bounds.length > 1) {
 
-    if (bounds.length) {
         map.fitBounds(bounds, {
             padding: [35, 35],
             maxZoom: 15
         });
+
+    } else {
+
+        map.setView(
+            [START_LOCATION.lat, START_LOCATION.lng],
+            13
+        );
     }
 
-    setTimeout(() => map.invalidateSize(), 100);
+    requestAnimationFrame(() => {
+
+        map.invalidateSize(false);
+
+        placeOutletNames();
+    });
 }
 
 
+// ==========================================
+// FAST LABEL COLLISION FIX
+// ==========================================
+
+function placeOutletNames() {
+
+    if (!map || !markerLayer) return;
+
+    const items = [];
+
+    markerLayer.eachLayer(marker => {
+
+        const element = marker.getElement();
+
+        if (!element) return;
+
+        const label = element.querySelector(".pin-name");
+
+        if (!label) return;
+
+        items.push({
+            label,
+            point: map.latLngToContainerPoint(
+                marker.getLatLng()
+            )
+        });
+    });
+
+    items.sort((a, b) =>
+        a.point.y - b.point.y ||
+        a.point.x - b.point.x
+    );
+
+    const placed = [];
+
+    const gap = 5;
+
+    const offsets = [
+        [35, 0],
+        [-35, 0],
+        [0, -30],
+        [0, 30],
+        [45, -25],
+        [45, 25],
+        [-45, -25],
+        [-45, 25],
+        [70, 0],
+        [-70, 0],
+        [0, -55],
+        [0, 55]
+    ];
+
+    items.forEach(item => {
+
+        const label = item.label;
+
+        label.style.position = "absolute";
+        label.style.left = "50%";
+        label.style.top = "50%";
+        label.style.whiteSpace = "nowrap";
+
+        const width = label.offsetWidth || 100;
+        const height = label.offsetHeight || 25;
+
+        let selected = null;
+
+        for (const [dx, dy] of offsets) {
+
+            const rect = {
+
+                left: item.point.x + dx - width / 2,
+                right: item.point.x + dx + width / 2,
+
+                top: item.point.y + dy - height / 2,
+                bottom: item.point.y + dy + height / 2
+            };
+
+            const overlap = placed.some(p =>
+                !(
+                    rect.right + gap <= p.left ||
+                    rect.left >= p.right + gap ||
+                    rect.bottom + gap <= p.top ||
+                    rect.top >= p.bottom + gap
+                )
+            );
+
+            if (!overlap) {
+
+                selected = { dx, dy, rect };
+
+                break;
+            }
+        }
+
+        if (!selected) {
+            selected = { dx: 35, dy: 0 };
+        } else {
+            placed.push(selected.rect);
+        }
+
+        label.style.transform =
+            `translate(calc(-50% + ${selected.dx}px), calc(-50% + ${selected.dy}px))`;
+    });
+}
+
+let labelFrame = null;
+
+function scheduleLabelPlacement() {
+
+    if (labelFrame) {
+        cancelAnimationFrame(labelFrame);
+    }
+
+    labelFrame = requestAnimationFrame(() => {
+
+        labelFrame = null;
+
+        placeOutletNames();
+    });
+}
+
+map.on("zoomend moveend", scheduleLabelPlacement);
+
+window.addEventListener(
+    "resize",
+    scheduleLabelPlacement
+);
+
+
+// ==========================================
 // DELIVERY LIST
+// ==========================================
 
 function render() {
 
-    const list = document.getElementById('stopList');
+    const list = document.getElementById("stopList");
 
-    list.innerHTML = '';
+    list.innerHTML = "";
 
     outlets.forEach((o, i) => {
 
-        const div = document.createElement('div');
+        const div = document.createElement("div");
 
         div.className =
-            'stop' +
-            (o.done ? ' done' : '') +
-            (o.skipped ? ' skipped' : '');
+            "stop" +
+            (o.done ? " done" : "") +
+            (o.skipped ? " skipped" : "");
 
         div.innerHTML = `
+
             <div class="stop-no">
-                ${o.done ? '✓' : i + 1}
+                ${o.done ? "✓" : i + 1}
             </div>
 
             <div class="stop-main">
@@ -552,18 +953,20 @@ function render() {
                 <div class="stop-meta">
                     ID: ${safe(o.id)}
                     <br>
-                    ${safe(o.address || 'Address not available')}
+                    ${safe(o.address || "Address not available")}
                     <br>
                     ${Number(o.legKm || 0).toFixed(1)} km approx.
                 </div>
 
                 <span class="tag">
+
                     ${
-                        o.done ? 'DELIVERED' :
-                        o.skipped ? 'SKIPPED' :
-                        i === nextIndex() ? 'NEXT STOP' :
-                        'PENDING'
+                        o.done ? "DELIVERED" :
+                        o.skipped ? "SKIPPED" :
+                        i === nextIndex() ? "NEXT STOP" :
+                        "PENDING"
                     }
+
                 </span>
 
             </div>
@@ -575,9 +978,9 @@ function render() {
                     Go
                 </button>
 
-                <button class="${o.done ? 'warning' : 'success'}"
+                <button class="${o.done ? "warning" : "success"}"
                     onclick="toggleDone('${safe(o.id)}')">
-                    ${o.done ? 'Undo' : 'Delivered'}
+                    ${o.done ? "Undo" : "Delivered"}
                 </button>
 
                 <button class="danger"
@@ -589,7 +992,6 @@ function render() {
         `;
 
         list.appendChild(div);
-
     });
 
     const done = outlets.filter(o => o.done).length;
@@ -598,25 +1000,29 @@ function render() {
         o => !o.done && !o.skipped
     ).length;
 
-    document.getElementById('totalCount').textContent =
+    document.getElementById("totalCount").textContent =
         outlets.length;
 
-    document.getElementById('doneCount').textContent =
+    document.getElementById("doneCount").textContent =
         done;
 
-    document.getElementById('pendingCount').textContent =
+    document.getElementById("pendingCount").textContent =
         pending;
 
     const ni = nextIndex();
 
-    document.getElementById('nextInfo').textContent =
+    document.getElementById("nextInfo").textContent =
         ni < 0
-        ? (outlets.length ? 'All outlets processed.' : 'No route loaded.')
-        : `Next: ${outlets[ni].name} (ID ${outlets[ni].id})`;
+            ? (outlets.length
+                ? "All outlets processed."
+                : "No route loaded.")
+            : `Next: ${outlets[ni].name} (ID ${outlets[ni].id})`;
 }
 
 
-// MARK DELIVERED
+// ==========================================
+// DELIVERED / UNDO
+// ==========================================
 
 function toggleDone(id) {
 
@@ -635,7 +1041,9 @@ function toggleDone(id) {
 }
 
 
+// ==========================================
 // SKIP OUTLET
+// ==========================================
 
 function skipStop(id) {
 
@@ -654,7 +1062,9 @@ function skipStop(id) {
 }
 
 
+// ==========================================
 // GOOGLE MAPS NAVIGATION
+// ==========================================
 
 function navigateTo(id) {
 
@@ -662,21 +1072,28 @@ function navigateTo(id) {
 
     if (!o) return;
 
-    window.open(
-        `https://www.google.com/maps/dir/?api=1&destination=${o.lat},${o.lng}&travelmode=driving`,
-        '_blank'
-    );
+    const url =
+        `https://www.google.com/maps/dir/?api=1` +
+        `&origin=${START_LOCATION.lat},${START_LOCATION.lng}` +
+        `&destination=${o.lat},${o.lng}` +
+        `&travelmode=driving`;
+
+    window.open(url, "_blank");
 }
 
 
+// ==========================================
 // NEXT OUTLET
+// ==========================================
 
 function openNext() {
 
     const i = nextIndex();
 
     if (i < 0) {
-        setStatus('Koi pending outlet nahi hai.');
+
+        setStatus("Koi pending outlet nahi hai.");
+
         return;
     }
 
@@ -684,7 +1101,9 @@ function openNext() {
 }
 
 
+// ==========================================
 // FULL ROUTE
+// ==========================================
 
 function openFullRoute() {
 
@@ -693,236 +1112,43 @@ function openFullRoute() {
     );
 
     if (!pending.length) {
-        setStatus('Koi pending outlet nahi hai.');
+
+        setStatus("Koi pending outlet nahi hai.");
+
         return;
     }
 
-    const origin = userLocation
-        ? `${userLocation.lat},${userLocation.lng}`
-        : '';
-
-    const dest = pending[pending.length - 1];
+    const destination = pending[pending.length - 1];
 
     const waypoints = pending
         .slice(0, -1)
         .map(o => `${o.lat},${o.lng}`)
-        .join('|');
+        .join("|");
 
     let url =
-        `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=driving`;
-
-    if (origin) {
-        url += `&origin=${origin}`;
-    }
+        `https://www.google.com/maps/dir/?api=1` +
+        `&origin=${START_LOCATION.lat},${START_LOCATION.lng}` +
+        `&destination=${destination.lat},${destination.lng}` +
+        `&travelmode=driving`;
 
     if (waypoints) {
         url += `&waypoints=${encodeURIComponent(waypoints)}`;
     }
 
-    window.open(url, '_blank');
+    window.open(url, "_blank");
 }
 
 
+// ==========================================
 // COPY ROUTE
+// ==========================================
 
 function copyRoute() {
 
     if (!outlets.length) {
-        setStatus('Pehle outlets load karein.');
-        return;
-    }
 
-    const text =
-        'DELIVERY ROUTE\n' +
-        outlets.map((o, i) =>
-            `${i + 1}. ${o.name} | ID: ${o.id} | ${o.address}`
-        ).join('\n');
+        setStatus("Pehle outlets load karein.");
 
-    copyText(text);
-}
-
-function copyAllDetails() {
-    copyRoute();
-}
-
-function copyText(text) {
-
-    if (navigator.clipboard?.writeText) {
-
-        navigator.clipboard.writeText(text)
-            .then(() => setStatus('Route details copied.'))
-            .catch(() => setStatus('Copy nahi ho paya.'));
-
-    } else {
-
-        setStatus('Copy ke liye HTTPS website use karein.');
-
-    }
-}
-
-
-
-
-
-
-
-
-
-
-/* =====================================
-   AUTOMATIC OUTLET NAME COLLISION FIX
-   Paste at the bottom of script.js
-===================================== */
-
-(function () {
-
-    const LABEL_GAP = 8;
-    const MAX_ATTEMPTS = 100;
-
-const DIRECTIONS = [
-    [0, -8],    // Top
-    [0, 8],     // Bottom
-    [-8, 0],    // Left
-    [0, 0],     // Right
-    [-8, -8],   // Top Left
-    [8, -8],    // Top Right
-    [-8, 8],    // Bottom Left
-    [8, 8]      // Bottom Right
-];
-
-    function rectanglesOverlap(a, b) {
-        return !(
-            a.right + LABEL_GAP <= b.left ||
-            a.left >= b.right + LABEL_GAP ||
-            a.bottom + LABEL_GAP <= b.top ||
-            a.top >= b.bottom + LABEL_GAP
-        );
-    }
-
-    function placeOutletNames() {
-
-        if (!map || !markerLayer) return;
-
-        const markerElements = [];
-
-        markerLayer.eachLayer(marker => {
-
-            const element = marker.getElement();
-            if (!element) return;
-
-            const label = element.querySelector('.pin-name');
-            if (!label) return;
-
-            markerElements.push({
-                marker,
-                element,
-                label,
-                point: map.latLngToContainerPoint(marker.getLatLng())
-            });
-        });
-
-        // Nearby markers first
-        markerElements.sort((a, b) =>
-            a.point.y - b.point.y || a.point.x - b.point.x
-        );
-
-        const placed = [];
-
-        markerElements.forEach(item => {
-
-            const label = item.label;
-
-            label.style.position = 'absolute';
-            label.style.left = '13px';
-            label.style.top = '50%';
-            label.style.transform = 'translateY(-50%)';
-            label.style.whiteSpace = 'nowrap';
-            label.style.zIndex = '1000';
-
-            const width = label.offsetWidth || 100;
-            const height = label.offsetHeight || 25;
-
-            let selected = null;
-            let bestScore = Infinity;
-
-            for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-
-                let direction = DIRECTIONS[
-                    attempt % DIRECTIONS.length
-                ];
-
-                let round = Math.floor(
-                    attempt / DIRECTIONS.length
-                );
-
-                let dx = direction[0] * (1 + round * 0.65);
-                let dy = direction[1] * (1 + round * 0.65);
-
-                const rect = {
-                    left: item.point.x + dx - width / 2,
-                    right: item.point.x + dx + width / 2,
-                    top: item.point.y + dy - height / 2,
-                    bottom: item.point.y + dy + height / 2
-                };
-
-                let collisions = 0;
-
-                placed.forEach(existing => {
-                    if (rectanglesOverlap(rect, existing)) {
-                        collisions++;
-                    }
-                });
-
-                let score = collisions * 100000 +
-                    Math.abs(dx) + Math.abs(dy);
-
-                if (score < bestScore) {
-                    bestScore = score;
-                    selected = { dx, dy, rect };
-                }
-
-                if (collisions === 0) break;
-            }
-
-            if (!selected) return;
-
-            label.style.left = '50%';
-            label.style.top = '50%';
-            label.style.transform =
-                `translate(calc(-50% + ${selected.dx}px), calc(-50% + ${selected.dy}px))`;
-
-            placed.push(selected.rect);
-        });
-    }
-
-    // Existing map redraw ke baad labels adjust karo
-    const originalDrawMap = drawMap;
-
-    drawMap = function () {
-        originalDrawMap.apply(this, arguments);
-
-        requestAnimationFrame(() => {
-            requestAnimationFrame(placeOutletNames);
-        });
-    };
-
-    map.on('zoomend moveend', placeOutletNames);
-
-    map.whenReady(() => {
-        setTimeout(placeOutletNames, 500);
-    });
-
-    window.addEventListener('resize', () => {
-        setTimeout(placeOutletNames, 150);
-    });
-
-})();
-// COPY OUTLET DETAILS IN WHATSAPP FORMAT
-
-function copyRoute() {
-
-    if (!outlets.length) {
-        setStatus('Pehle outlets load karein.');
         return;
     }
 
@@ -931,20 +1157,21 @@ function copyRoute() {
     );
 
     if (!pending.length) {
-        setStatus('Koi pending outlet nahi hai.');
+
+        setStatus("Koi pending outlet nahi hai.");
+
         return;
     }
 
-    let message = `📋 *ALL OUTLET DETAILS* 📋\n\n`;
+    let message = "📋 *ALL OUTLET DETAILS* 📋\n\n";
 
     let totalDistance = 0;
-    let previous = userLocation;
+
+    let previous = START_LOCATION;
 
     pending.forEach((o, i) => {
 
-        let km = previous
-            ? distance(previous, o)
-            : Number(o.legKm || 0);
+        const km = distance(previous, o);
 
         totalDistance += km;
 
@@ -953,7 +1180,8 @@ function copyRoute() {
 
         message +=
             `${i + 1}. *${o.name}*\n` +
-            `📍 ${o.address || ''}\n` +
+            `🆔 ID: ${o.id}\n` +
+            `📍 ${o.address || ""}\n` +
             `📏 Distance: ${km.toFixed(2)} KM approx.\n` +
             `🔗 ${mapUrl}\n` +
             `------------------\n\n`;
@@ -963,8 +1191,68 @@ function copyRoute() {
 
     message +=
         `📊 *TOTAL SUMMARY*\n` +
+        `Starting Point: ${START_LOCATION.lat}, ${START_LOCATION.lng}\n` +
         `Total Outlets: ${pending.length}\n` +
         `Total Distance: ${totalDistance.toFixed(2)} KM approx.\n`;
 
     copyText(message);
 }
+
+function copyAllDetails() {
+    copyRoute();
+}
+
+async function copyText(text) {
+
+    try {
+
+        if (navigator.clipboard?.writeText) {
+
+            await navigator.clipboard.writeText(text);
+
+        } else {
+
+            const temp = document.createElement("textarea");
+
+            temp.value = text;
+
+            document.body.appendChild(temp);
+
+            temp.select();
+
+            document.execCommand("copy");
+
+            temp.remove();
+        }
+
+        setStatus("Route details copied.");
+
+    } catch (e) {
+
+        setStatus("Copy nahi ho paya. HTTPS website use karein.");
+    }
+}
+
+
+// ==========================================
+// INITIAL STARTUP
+// ==========================================
+
+// GPS is NOT required for outlet search.
+
+document.getElementById("gpsLabel").textContent =
+    "GPS optional";
+
+// Show fixed starting point immediately.
+drawMap();
+
+// Start loading Sheet data in the background.
+// First search can use cached data if available.
+ensureSheet().catch(error => {
+
+    console.warn(error);
+
+    setStatus(
+        "Google Sheet load nahi hui. Internet check karein."
+    );
+});
